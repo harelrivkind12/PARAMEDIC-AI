@@ -1,14 +1,20 @@
 from openai import AsyncOpenAI, RateLimitError, APITimeoutError, APIConnectionError, AuthenticationError
-from pydantic import ValidationError
 
 # System Core & Config
 from app.core.config import get_settings
 from app.core.logger import get_logger
-from app.core.prompts import build_system_prompt, build_user_prompt
+from app.agents.prompts import build_system_prompt, build_user_prompt
 
 # Data Models
 from app.models.api_schemas import IncidentState
 from app.models.clinical_assessment import ClinicalAssessment
+from app.models.medication import (
+    BlockedMedication,
+    build_patient_context,
+    evaluate_medication,
+    load_protocol_rules,
+    unverified_contraindication_warnings,
+)
 from app.models.report import FieldReport
 
 logger = get_logger(__name__)
@@ -44,7 +50,7 @@ class TriageEngine:
         try:
             logger.debug("Dispatching asynchronous request to OpenAI API...")
             
-            response = await self.client.beta.chat.completions.parse(
+            response = await self.client.chat.completions.parse(
                 model=self.model_name,
                 messages=[
                     {"role": "system", "content": self.system_prompt},
@@ -52,7 +58,7 @@ class TriageEngine:
                 ],
                 response_format=ClinicalAssessment,
                 temperature=0.0,
-                max_tokens=1500
+                max_completion_tokens=1500
             )
             
             raw_assessment = response.choices[0].message.parsed
@@ -62,27 +68,36 @@ class TriageEngine:
             logger.info(f"AI Assessment received (Triage: {raw_assessment.triage_level}). Executing pharmacology guardrails.")
 
             # SAFETY VALIDATION (The Guardrails)
-            patient_context = {
-                "patient_age": current_incident.patient.age,
-                "patient_weight_kg": current_incident.patient.estimated_weight_kg,
-                "active_clinical_flags": [flag for flag in current_incident.current_vitals.clinical_flags]
-            }
-            
-            validated_medications = []
-            for med in raw_assessment.recommended_medications:
-                try:
-                    validated_med = med.model_validate(med.model_dump(), context=patient_context)
-                    validated_medications.append(validated_med)
-                except ValidationError as safety_error:
-                    error_msg = safety_error.errors()[0]['msg']
-                    logger.warning(f"BLOCKED MEDICATION: {error_msg}")
-                    raw_assessment.critical_warnings.append(f"SYSTEM SAFETY OVERRIDE: {error_msg}")
+            patient_context = build_patient_context(current_incident)
+            rules = load_protocol_rules()
 
-            raw_assessment.recommended_medications = validated_medications
+            approved_medications = []
+            blocked_medications = []
+            for med in raw_assessment.recommended_medications:
+                reason = evaluate_medication(med, patient_context, rules)
+                if reason:
+                    logger.warning(f"BLOCKED MEDICATION: {reason}")
+                    blocked_medications.append(BlockedMedication(medication=med, reason=reason))
+                    raw_assessment.critical_warnings.append(f"SYSTEM SAFETY OVERRIDE: {reason}")
+                else:
+                    approved_medications.append(med)
+                    raw_assessment.critical_warnings.extend(
+                        unverified_contraindication_warnings(med, patient_context, rules)
+                    )
+
+            raw_assessment.recommended_medications = approved_medications
+
+            patient = current_incident.patient
+            if patient.weight_imputed:
+                raw_assessment.critical_warnings.append(
+                    f"Weight not provided: {patient.estimated_weight_kg:g} kg estimated "
+                    f"({patient.weight_estimation_method}). Verify before weight-based dosing."
+                )
 
             report = FieldReport(
                 incident_state=current_incident,
                 ai_assessment=raw_assessment,
+                blocked_medications=blocked_medications,
                 provider_id="SYSTEM_AUTO_DISPATCH"
             )
             

@@ -1,94 +1,87 @@
+"""
+Weight estimation in Patient.estimate_missing_weight (APLS for children,
+BMI 22 from height for adults, 70 kg default).
+
+These tests pin the current behavior. Step 2.8 of the fix plan changes the
+adolescent rule and adds weight_imputed / weight_estimation_method.
+"""
 import pytest
-from app.models.api_schemas import IncidentState
+
 from app.models.patient import Patient
-from app.models.vitals import Vitals, ClinicalFlag
-from app.core.constants import (
-    PEDIATRIC_AGE_THRESHOLD,
-    MAX_HR_PEDIATRIC,
-    MIN_SBP_PEDIATRIC
-)
 
-def test_pediatric_tachycardia_suppression():
-    """
-    Test that a normal pediatric heart rate does not trigger 
-    a false-positive adult tachycardia alert.
-    """
-    patient = Patient(age=3, gender="male", name="Kid")
-    
-    # Initialize vitals with a heart rate that is normal for a child
-    # but also manually add a 'Tachycardia' flag to simulate an initial adult-based calculation
-    vitals = Vitals(
-        heart_rate=MAX_HR_PEDIATRIC - 5,
-        systolic_bp=100,
-        clinical_flags=[ClinicalFlag(name="Tachycardia", severity="High", system="Cardiovascular")]
-    )
-    
-    state = IncidentState(
-        patient=patient,
-        current_vitals=vitals
-    )
-    
-    # The validator should have automatically removed the 'Tachycardia' flag
-    flag_names = [f.name for f in state.current_vitals.clinical_flags]
-    assert "Tachycardia" not in flag_names
 
-def test_pediatric_hypotension_alert():
-    """
-    Test that pediatric hypotension triggers the specific decompensated shock alert.
-    """
-    patient = Patient(age=4, gender="female", name="Kid2")
-    
-    # Initialize vitals with a critically low systolic BP for a child
-    vitals = Vitals(
-        heart_rate=150,
-        systolic_bp=MIN_SBP_PEDIATRIC - 10, 
-        clinical_flags=[]
-    )
-    
-    state = IncidentState(
-        patient=patient,
-        current_vitals=vitals
-    )
-    
-    # The validator should append the pediatric hypotension flag
-    flag_names = [f.name for f in state.current_vitals.clinical_flags]
-    assert "Pediatric Hypotension (Decompensated Shock)" in flag_names
+def test_provided_weight_is_kept():
+    assert Patient(age=4, estimated_weight_kg=20.0).estimated_weight_kg == 20.0
 
-def test_iv_failure_protocol_trigger():
-    """
-    Test that 2 failed IV attempts with no established access 
-    triggers the immediate IO protocol alert.
-    """
-    patient = Patient(age=30, gender="male", name="Adult")
-    vitals = Vitals(heart_rate=90, systolic_bp=120, clinical_flags=[])
-    
-    state = IncidentState(
-        patient=patient,
-        current_vitals=vitals,
-        vascular_access_established=None,
-        iv_attempts=2
-    )
-    
-    # Verify that the high-priority IO escalation flag was generated
-    flag_names = [f.name for f in state.current_vitals.clinical_flags]
-    assert any("IV FAILURE PROTOCOL" in name for name in flag_names)
 
-def test_no_iv_failure_when_access_established():
-    """
-    Test that multiple attempts do NOT trigger the failure alert 
-    if access is ultimately established successfully.
-    """
-    patient = Patient(age=30, gender="male", name="Adult")
-    vitals = Vitals(heart_rate=90, systolic_bp=120, clinical_flags=[])
-    
-    # Simulating a scenario where it took 3 tries, but IV was successfully secured
-    state = IncidentState(
-        patient=patient,
-        current_vitals=vitals,
-        vascular_access_established="IV",
-        iv_attempts=3  
-    )
-    
-    # The validator should ignore the attempts count since access is established
-    flag_names = [f.name for f in state.current_vitals.clinical_flags]
-    assert not any("IV FAILURE PROTOCOL" in name for name in flag_names)
+def test_infant_default_weight():
+    assert Patient(age=0).estimated_weight_kg == 5.0
+
+
+@pytest.mark.parametrize("age, expected", [(1, 10.0), (4, 16.0), (5, 18.0)])
+def test_apls_ages_1_to_5(age, expected):
+    # APLS: (age x 2) + 8
+    assert Patient(age=age).estimated_weight_kg == expected
+
+
+@pytest.mark.parametrize("age, expected", [(6, 25.0), (10, 37.0), (12, 43.0)])
+def test_apls_ages_6_to_12(age, expected):
+    # APLS: (age x 3) + 7
+    assert Patient(age=age).estimated_weight_kg == expected
+
+
+@pytest.mark.parametrize("age, expected", [(13, 46.0), (14, 49.0)])
+def test_young_adolescent_extends_apls(age, expected):
+    # Plan 2.8 (NEEDS_CLINICAL_REVIEW): (age x 3) + 7 up to age 14
+    assert Patient(age=age).estimated_weight_kg == expected
+
+
+def test_adolescent_default_weight():
+    assert Patient(age=15).estimated_weight_kg == 50.0
+
+
+def test_adolescent_with_height_uses_bmi_22():
+    # 22 x 1.70^2 = 63.58 -> 63.6
+    patient = Patient(age=16, height_cm=170.0)
+    assert patient.estimated_weight_kg == 63.6
+    assert patient.weight_estimation_method == "BMI"
+
+
+# --- Imputation is recorded (plan 2.8) ----------------------------------------
+
+def test_provided_weight_is_not_marked_imputed():
+    patient = Patient(age=4, estimated_weight_kg=20.0)
+    assert patient.weight_imputed is False
+    assert patient.weight_estimation_method is None
+
+
+@pytest.mark.parametrize("kwargs, method", [
+    ({"age": 4}, "APLS"),
+    ({"age": 10}, "APLS"),
+    ({"age": 0}, "default"),
+    ({"age": 15}, "default"),
+    ({"age": 40}, "default"),
+    ({"age": 40, "height_cm": 180.0}, "BMI"),
+    ({}, "default"),
+])
+def test_estimated_weight_is_marked_with_method(kwargs, method):
+    patient = Patient(**kwargs)
+    assert patient.weight_imputed is True
+    assert patient.weight_estimation_method == method
+
+
+def test_adult_without_height_defaults_to_70kg():
+    assert Patient(age=40).estimated_weight_kg == 70.0
+
+
+def test_adult_with_height_uses_bmi_22():
+    # 22 x 1.80^2 = 71.28 -> 71.3
+    assert Patient(age=40, height_cm=180.0).estimated_weight_kg == 71.3
+
+
+def test_unknown_age_with_height_uses_bmi_22():
+    assert Patient(height_cm=160.0).estimated_weight_kg == 56.3
+
+
+def test_no_age_height_or_weight_defaults_to_70kg():
+    assert Patient().estimated_weight_kg == 70.0

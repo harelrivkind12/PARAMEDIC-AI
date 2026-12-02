@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     """
     # App Settings
     app_name: str = "ParamedicAI"
-    debug: bool = True
+    debug: bool = False
 
     # OpenAI Settings
     # Using SecretStr prevents the key from being accidentally printed in logs

@@ -2,18 +2,14 @@ from pydantic import BaseModel, Field, model_validator, ConfigDict
 from typing import Literal
 
 # --- Local Constants ---
-from app.core.constants import (
-    PEDIATRIC_AGE_THRESHOLD, 
-    MAX_HR_PEDIATRIC, 
-    MIN_SBP_PEDIATRIC
-)
+from app.core.constants import Flag, min_systolic_bp_for_age, vital_limits_for_age
 
 # --- Local Models ---
 from .patient import Patient
-from .vitals import Vitals, ClinicalFlag  
+from .vitals import Vitals
 
 # --- Example Data for Swagger UI ---
-from app.core.examples import INCIDENT_STATE_EXAMPLE 
+from app.models.examples import TRAUMA_INPUT_EXAMPLE
 
 class IncidentState(BaseModel):
     """
@@ -70,36 +66,42 @@ class IncidentState(BaseModel):
         scene protocols (like IV attempts) to refine clinical alerts.
         """
         age = self.patient.age
-        vitals = self.current_vitals
-        
-        # 1. Age-Specific Validation (Pediatric vs. Adult)
-        if age is not None and age < PEDIATRIC_AGE_THRESHOLD:
-            # Remove false-positive adult tachycardia alerts for pediatric patients
-            if vitals.heart_rate is not None and vitals.heart_rate <= MAX_HR_PEDIATRIC:
-                vitals.clinical_flags = [
-                    flag for flag in vitals.clinical_flags 
-                    if flag.name != "Tachycardia"
-                ]
-            
-            # Add pediatric-specific decompensated shock alert if BP is below formula threshold
-            if vitals.systolic_bp is not None and vitals.systolic_bp < MIN_SBP_PEDIATRIC:
-                if not any("Pediatric Hypotension" in f.name for f in vitals.clinical_flags):
-                    vitals.clinical_flags.append(ClinicalFlag(
-                        name="Pediatric Hypotension (Decompensated Shock)",
-                        severity="Critical",
-                        system="Cardiovascular"
-                    ))
+
+        # 1. Age-specific vital sign thresholds (Vitals itself only knows adult ones)
+        if age is not None and age < 18:
+            for vitals in (self.current_vitals, self.baseline_vitals):
+                if vitals is not None:
+                    self._apply_pediatric_thresholds(vitals, age)
 
         # 2. Vascular Access Protocol (ALS Rule)
         # If there is no venous access but there have been 2 or more attempts - a protocol alert is raised.
         if self.vascular_access_established is None and self.iv_attempts >= 2:
-            vitals.clinical_flags.append(ClinicalFlag(
-                name="IV FAILURE PROTOCOL: 2 failed peripheral attempts. Establish IO immediately.",
-                severity="High",
-                system="General"
-            ))
+            self.current_vitals.add_system_flag(Flag.IV_FAILURE, "High", "General")
 
         return self
+
+    @staticmethod
+    def _apply_pediatric_thresholds(vitals: Vitals, age: int) -> None:
+        """Replaces the adult HR, RR and SBP flags with ones based on the age-group table."""
+        limits = vital_limits_for_age(age)
+        vitals.remove_system_flags(
+            Flag.TACHYCARDIA, Flag.BRADYCARDIA, Flag.ABNORMAL_RR,
+            Flag.HYPOTENSION_DECOMPENSATED, Flag.PEDIATRIC_HYPOTENSION,
+        )
+
+        in_arrest = vitals.has_flag(Flag.CARDIAC_ARREST)
+        if vitals.heart_rate is not None and not in_arrest:
+            if vitals.heart_rate > limits.hr_max:
+                vitals.add_system_flag(Flag.TACHYCARDIA, "High", "Cardiovascular")
+            elif vitals.heart_rate < limits.hr_min:
+                vitals.add_system_flag(Flag.BRADYCARDIA, "High", "Cardiovascular")
+
+        if vitals.respiratory_rate is not None:
+            if not limits.rr_min <= vitals.respiratory_rate <= limits.rr_max:
+                vitals.add_system_flag(Flag.ABNORMAL_RR, "High", "Respiratory")
+
+        if vitals.systolic_bp is not None and vitals.systolic_bp < min_systolic_bp_for_age(age):
+            vitals.add_system_flag(Flag.PEDIATRIC_HYPOTENSION, "Critical", "Cardiovascular")
 
     # ---------------------------------------------------------
     # AI PROMPT BUILDERS 
@@ -134,14 +136,23 @@ class IncidentState(BaseModel):
     # --- Private Helpers ---
 
     def _build_patient_block(self) -> list[str]:
+        p = self.patient
         block = ["=== PATIENT ==="]
-        age_str = f"{self.patient.age}y" if self.patient.age else "Unknown Age"
-        gender_str = self.patient.gender or "Unknown Gender"
-        weight_str = f"{self.patient.estimated_weight_kg}kg" if self.patient.estimated_weight_kg else "Unknown Weight"
-        
+        age_str = f"{p.age}y" if p.age is not None else "Unknown Age"
+        gender_str = p.gender.value if p.gender else "unknown"
+        if p.estimated_weight_kg is None:
+            weight_str = "Unknown Weight"
+        elif p.weight_imputed:
+            weight_str = f"{p.estimated_weight_kg}kg (estimated, {p.weight_estimation_method})"
+        else:
+            weight_str = f"{p.estimated_weight_kg}kg"
+        if p.height_cm is not None:
+            weight_str += f", {p.height_cm}cm"
+
         block.append(f"{age_str}, {gender_str}, {weight_str}")
-        block.append(f"Allergies: {', '.join(self.patient.allergies) if self.patient.allergies else 'None known'}")
-        block.append(f"History: {', '.join(self.patient.chronic_conditions) if self.patient.chronic_conditions else 'None known'}")
+        block.append(f"Allergies: {', '.join(p.allergies) if p.allergies else 'None known'}")
+        block.append(f"History: {', '.join(p.chronic_conditions) if p.chronic_conditions else 'None known'}")
+        block.append(f"Regular medications: {', '.join(p.regular_medications) if p.regular_medications else 'None known'}")
         return block
 
     def _build_incident_block(self) -> list[str]:
@@ -159,20 +170,35 @@ class IncidentState(BaseModel):
                 block.append(f"- {treatment}")
         return block
 
+    @staticmethod
+    def _vitals_lines(v: Vitals) -> list[str]:
+        def fmt(value):
+            # 0 is a real reading (e.g. HR 0 in arrest), only None is missing
+            return '-' if value is None else value
+
+        lines = [
+            f"HR: {fmt(v.heart_rate)} | BP: {fmt(v.systolic_bp)}/{fmt(v.diastolic_bp)} | "
+            f"SpO2: {fmt(v.spo2)}% | RR: {fmt(v.respiratory_rate)} | GCS: {fmt(v.gcs)} | "
+            f"Temp: {fmt(v.temperature)}C | Shock Index: {fmt(v.shock_index)}"
+        ]
+        if v.ecg_rhythm:
+            lines.append(f"ECG Rhythm: {v.ecg_rhythm}")
+        lines.append(
+            f"Skin: {fmt(v.skin_perfusion)}, {fmt(v.skin_moisture)} | "
+            f"Cap refill delayed: {'Yes' if v.capillary_refill_delay else 'No'} | Pupils: {fmt(v.pupils)}"
+        )
+        return lines
+
     def _build_vitals_block(self) -> list[str]:
         block = []
         # Baseline (if exists)
         if self.baseline_vitals:
-            bv = self.baseline_vitals
             block.append("\n=== BASELINE VITALS (INITIAL) ===")
-            block.append(f"HR: {bv.heart_rate or '-'} | BP: {bv.systolic_bp or '-'}/{bv.diastolic_bp or '-'} | SpO2: {bv.spo2 or '-'}% | RR: {bv.respiratory_rate or '-'} | GCS: {bv.gcs or '-'}")
-        
+            block.extend(self._vitals_lines(self.baseline_vitals))
+
         # Current
-        v = self.current_vitals
         block.append("\n=== CURRENT VITALS ===")
-        block.append(f"HR: {v.heart_rate or '-'} | BP: {v.systolic_bp or '-'}/{v.diastolic_bp or '-'} | SpO2: {v.spo2 or '-'}% | RR: {v.respiratory_rate or '-'} | GCS: {v.gcs or '-'}")
-        if v.ecg_rhythm:
-            block.append(f"ECG Rhythm: {v.ecg_rhythm}")
+        block.extend(self._vitals_lines(self.current_vitals))
         block.append(f"Vascular Access: {self.vascular_access_established or 'None'} ({self.iv_attempts} attempts made)")
         return block
 
@@ -188,6 +214,6 @@ class IncidentState(BaseModel):
     # ---------------------------------------------------------
     model_config = ConfigDict(
         json_schema_extra={
-            "example": INCIDENT_STATE_EXAMPLE
+            "example": TRAUMA_INPUT_EXAMPLE
         }
     )
