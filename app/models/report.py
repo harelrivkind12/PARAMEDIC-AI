@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from .api_schemas import IncidentState
 from .clinical_assessment import ClinicalAssessment
+from .medication import BlockedMedication
 
 class GPSLocation(BaseModel):
     """
@@ -48,4 +49,8 @@ class FieldReport(BaseModel):
     ai_assessment: ClinicalAssessment | None = Field(
         None,
         description="The structured triage decision matrix and validated medication outputs returned by the AI engine."
+    )
+    blocked_medications: list[BlockedMedication] = Field(
+        default_factory=list,
+        description="Medications the AI recommended that the pharmacology guardrails removed, with the reason for each."
     )

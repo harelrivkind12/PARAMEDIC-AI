@@ -31,7 +31,7 @@ Formulary Rigidity: The pharmacology guardrails validate against a strictly defi
 ## Tech Stack
 - **Python / FastAPI** — async API, handles the real-time nature of the use case
 - **Pydantic V2** — deep validation across all the models (more on this below)
-- **LangChain + OpenAI GPT-4o** — structured output via with_structured_output() so the AI returns typed Pydantic objects, not raw text
+- **OpenAI GPT-4o (openai SDK)** — Structured Outputs via `client.chat.completions.parse(response_format=ClinicalAssessment)`, so the AI returns typed Pydantic objects, not raw text
 - **pydantic-settings** — clean config management with .env support
 
 ---
@@ -45,23 +45,36 @@ app/
 ├── models/
 │   ├── patient.py           # Patient demographics and smart weight          
 │   ├── vitals.py            # Vital signs and clinical flags definitions  
-│   ├── api_schemas.py            # IncidentState: the core data model & AI prompt builder
-│   ├── clinical_assessment.py            # AI structured output schema and pharmacology guardrails      
-│   ├── report.py            # FieldReport schema (final API response payload)     
-│   ├── medication.py            # Local formulary rules and contraindications definitions  
-│   └── examples.py          # Pre-built trauma scenarios (e.g., INCIDENT_STATE_EXAMPLE)                
+│   ├── api_schemas.py       # IncidentState: the core data model, age-aware flags & AI summary
+│   ├── clinical_assessment.py  # AI structured output schema (what the model fills in)
+│   ├── report.py            # FieldReport (final API response, incl. blocked_medications)
+│   ├── medication.py        # MedicationCommand + the pharmacology guardrails (evaluate_medication)
+│   └── examples.py          # Pre-built scenarios (e.g., TRAUMA_INPUT_EXAMPLE)
 ├── agents/
-│   ├── triage_engine.py      # The async core engine connecting to OpenAI and enforcing safety    
-│   └── prompts.py            # system prompt + directive instructions + prompt builder
+│   ├── triage_engine.py     # The async core engine connecting to OpenAI and enforcing safety
+│   └── prompts.py           # system prompt + directive instructions + prompt builder
+├── protocols/
+│   └── guidelines.json      # Formulary: routes, units, max doses, contraindications
 └── core/
-    ├── config.py             # Pydantic BaseSettings for environment variables validation            
-    ├── constants.py          # Medical thresholds (PEDIATRIC_AGE, MIN_SBP, etc.)        
-    └── logger.py             # Standardized tactical system logging
+    ├── config.py            # Pydantic BaseSettings for environment variables validation
+    ├── constants.py         # Flag names, age-group vital limits, clinical thresholds
+    └── logger.py            # Standardized tactical system logging
 tests/
-├── test_imputation.py 
-├── test_incident_state.py   
-└── test_guardrails.py     
+├── conftest.py              # Dummy API key + FakeEngine, so tests never call OpenAI
+├── test_examples.py         # Every example matches its schema
+├── test_vitals_flags.py     # Flag generation in Vitals
+├── test_incident_state.py   # Age-aware thresholds and IV failure protocol
+├── test_patient_logic.py    # Weight estimation (APLS / BMI)
+├── test_guardrails.py       # Pharmacology guardrails
+├── test_prompts.py          # The prompt sent to the AI
+├── test_triage_engine.py    # Engine end to end with a fake OpenAI client
+└── test_api_endpoints.py    # HTTP layer
 ```
+
+> **Clinical review required.** Values marked `NEEDS_CLINICAL_REVIEW` in
+> `app/core/constants.py`, `app/models/patient.py`, `app/models/medication.py` and
+> `guidelines.json` (`needs_clinical_review`) must be confirmed by a qualified
+> clinician before any real-world use.
 
 ---
 
@@ -115,13 +128,13 @@ To switch scenarios, change one line in `app/models/api_schemas.py`:
 
 ```python
 model_config = ConfigDict(
-    json_schema_extra={"example": SEVERE_TRAUMA_EXAMPLE}  # swap this constant
+    json_schema_extra={"example": TRAUMA_INPUT_EXAMPLE}  # swap this constant
 )
 ```
 And make sure it's imported at the top of the same file:
 
 ```python
-from app.core.examples import SEVERE_TRAUMA_EXAMPLE  # replace with whichever you need
+from app.models.examples import TRAUMA_INPUT_EXAMPLE  # replace with whichever you need
 ```
 | Scenario | Constant | Situation |
 |---|---|---|

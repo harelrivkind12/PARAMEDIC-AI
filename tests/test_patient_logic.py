@@ -30,8 +30,44 @@ def test_apls_ages_6_to_12(age, expected):
     assert Patient(age=age).estimated_weight_kg == expected
 
 
+@pytest.mark.parametrize("age, expected", [(13, 46.0), (14, 49.0)])
+def test_young_adolescent_extends_apls(age, expected):
+    # Plan 2.8 (NEEDS_CLINICAL_REVIEW): (age x 3) + 7 up to age 14
+    assert Patient(age=age).estimated_weight_kg == expected
+
+
 def test_adolescent_default_weight():
     assert Patient(age=15).estimated_weight_kg == 50.0
+
+
+def test_adolescent_with_height_uses_bmi_22():
+    # 22 x 1.70^2 = 63.58 -> 63.6
+    patient = Patient(age=16, height_cm=170.0)
+    assert patient.estimated_weight_kg == 63.6
+    assert patient.weight_estimation_method == "BMI"
+
+
+# --- Imputation is recorded (plan 2.8) ----------------------------------------
+
+def test_provided_weight_is_not_marked_imputed():
+    patient = Patient(age=4, estimated_weight_kg=20.0)
+    assert patient.weight_imputed is False
+    assert patient.weight_estimation_method is None
+
+
+@pytest.mark.parametrize("kwargs, method", [
+    ({"age": 4}, "APLS"),
+    ({"age": 10}, "APLS"),
+    ({"age": 0}, "default"),
+    ({"age": 15}, "default"),
+    ({"age": 40}, "default"),
+    ({"age": 40, "height_cm": 180.0}, "BMI"),
+    ({}, "default"),
+])
+def test_estimated_weight_is_marked_with_method(kwargs, method):
+    patient = Patient(**kwargs)
+    assert patient.weight_imputed is True
+    assert patient.weight_estimation_method == method
 
 
 def test_adult_without_height_defaults_to_70kg():

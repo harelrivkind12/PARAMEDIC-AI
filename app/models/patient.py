@@ -91,39 +91,56 @@ class Patient(BaseModel):
         json_schema_extra={"example": ["Anticoagulants / Blood Thinners (e.g., Eliquis, Coumadin, Xarelto, Plavix)"]}
     )
 
+    # Set by estimate_missing_weight; not meant to be sent by clients
+    weight_imputed: bool = Field(
+        default=False,
+        description="True when estimated_weight_kg was calculated by the system rather than provided."
+    )
+    weight_estimation_method: Literal["APLS", "BMI", "default"] | None = Field(
+        default=None,
+        description="How the weight was estimated, when weight_imputed is True."
+    )
+
     @model_validator(mode='after')
     def estimate_missing_weight(self) -> 'Patient':
         """
         Auto-calculates estimated weight if missing, using APLS formulas for pediatrics
-        or height-based estimation for adults.
+        or height-based estimation (BMI 22), and records how it was estimated.
+
+        NEEDS_CLINICAL_REVIEW: the infant (5 kg), adolescent (APLS to 14, then
+        50 kg or BMI) and adult (70 kg) values must be confirmed clinically.
         """
         # If the weight was already entered manually by the paramedic, no need to estimate
         if self.estimated_weight_kg is not None:
             return self
-            
+
+        weight, method = None, None
+
         # 1. Estimation by age (focus on pediatrics - critical for medication dosages)
         if self.age is not None:
             if self.age < 1:
-                self.estimated_weight_kg = 5.0  # Average infant
+                weight, method = 5.0, "default"  # Average infant
             elif self.age <= 5:
-                self.estimated_weight_kg = (self.age * 2) + 8.0  # APLS formula for ages 1-5
-            elif self.age <= 12:
-                self.estimated_weight_kg = (self.age * 3) + 7.0  # APLS formula for ages 6-12
-            elif self.age < 18:
-                self.estimated_weight_kg = 50.0  # Adolescent / Teenager
-            else:
-                # If adult and height is unknown, assume 70 kg as a medical default
-                self.estimated_weight_kg = 70.0 if not self.height_cm else None
+                weight, method = (self.age * 2) + 8.0, "APLS"  # APLS formula for ages 1-5
+            elif self.age <= 14:
+                weight, method = (self.age * 3) + 7.0, "APLS"  # APLS 6-12, extended to 14
+            elif self.age < 18 and not self.height_cm:
+                weight, method = 50.0, "default"  # Adolescent without height
+            elif self.age >= 18 and not self.height_cm:
+                weight, method = 70.0, "default"  # Adult without height
 
-        # 2. Estimation by height (if age is unknown or for an adult with known height)
-        if self.estimated_weight_kg is None and self.height_cm is not None:
+        # 2. Estimation by height (unknown age, or adolescent/adult with known height)
+        if weight is None and self.height_cm is not None:
             # Assume a normal average BMI of 22
             # Formula: Weight = BMI * (height in meters squared)
             height_m = self.height_cm / 100.0
-            self.estimated_weight_kg = round(22.0 * (height_m ** 2), 1)
+            weight, method = round(22.0 * (height_m ** 2), 1), "BMI"
 
-        # 3. If no age, height, or weight - assume 70 kg for safety (standard adult dose)
-        if self.estimated_weight_kg is None:
-            self.estimated_weight_kg = 70.0
+        # 3. If no age, height, or weight - assume 70 kg (standard adult dose)
+        if weight is None:
+            weight, method = 70.0, "default"
 
+        self.estimated_weight_kg = weight
+        self.weight_imputed = True
+        self.weight_estimation_method = method
         return self

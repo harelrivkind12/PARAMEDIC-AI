@@ -59,7 +59,7 @@ TRIAGE_USER_PROMPT_TEMPLATE = """
 Analyze the following real-time casualty data and generate the structured action plan.
 
 INCIDENT STATE:
-{incident_state_json}
+{incident_summary}
 """
 
 # =============================================================================
@@ -74,7 +74,8 @@ def build_system_prompt() -> str:
     guidelines = load_protocol_rules()
     guidelines_json_str = json.dumps(guidelines, indent=2)
     
-    input_example_str = json.dumps(TRAUMA_INPUT_EXAMPLE, indent=2)
+    # The example input is rendered exactly like a real request (see build_user_prompt)
+    input_example_str = IncidentState.model_validate(TRAUMA_INPUT_EXAMPLE).to_ai_summary()
     output_example_str = json.dumps(TRAUMA_ASSESSMENT_EXAMPLE, indent=2)
 
     return TRIAGE_SYSTEM_PROMPT_TEMPLATE.format(
@@ -85,8 +86,9 @@ def build_system_prompt() -> str:
 
 def build_user_prompt(incident_state: IncidentState) -> str:
     """
-    Constructs the dynamic user prompt for a specific incident.
+    Constructs the dynamic user prompt for a specific incident: a readable
+    clinical handover with the system's alerts listed explicitly.
     """
     return TRIAGE_USER_PROMPT_TEMPLATE.format(
-        incident_state_json=incident_state.model_dump_json(indent=2)
+        incident_summary=incident_state.to_ai_summary()
     )
