@@ -13,7 +13,7 @@ from .patient import Patient
 from .vitals import Vitals, ClinicalFlag  
 
 # --- Example Data for Swagger UI ---
-from app.core.examples import INCIDENT_STATE_EXAMPLE 
+from app.models.examples import TRAUMA_INPUT_EXAMPLE
 
 class IncidentState(BaseModel):
     """
@@ -188,6 +188,6 @@ class IncidentState(BaseModel):
     # ---------------------------------------------------------
     model_config = ConfigDict(
         json_schema_extra={
-            "example": INCIDENT_STATE_EXAMPLE
+            "example": TRAUMA_INPUT_EXAMPLE
         }
     )

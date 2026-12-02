@@ -4,6 +4,12 @@ Separating these templates from the application logic ensures safe,
 version-controlled prompt engineering.
 """
 
+import json
+
+from app.models.api_schemas import IncidentState
+from app.models.examples import TRAUMA_ASSESSMENT_EXAMPLE, TRAUMA_INPUT_EXAMPLE
+from app.models.medication import load_protocol_rules
+
 # =============================================================================
 # SYSTEM PROMPT: THE AI PERSONA AND RULES
 # =============================================================================

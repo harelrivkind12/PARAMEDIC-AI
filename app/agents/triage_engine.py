@@ -4,7 +4,7 @@ from pydantic import ValidationError
 # System Core & Config
 from app.core.config import get_settings
 from app.core.logger import get_logger
-from app.core.prompts import build_system_prompt, build_user_prompt
+from app.agents.prompts import build_system_prompt, build_user_prompt
 
 # Data Models
 from app.models.api_schemas import IncidentState
@@ -44,7 +44,7 @@ class TriageEngine:
         try:
             logger.debug("Dispatching asynchronous request to OpenAI API...")
             
-            response = await self.client.beta.chat.completions.parse(
+            response = await self.client.chat.completions.parse(
                 model=self.model_name,
                 messages=[
                     {"role": "system", "content": self.system_prompt},
@@ -52,7 +52,7 @@ class TriageEngine:
                 ],
                 response_format=ClinicalAssessment,
                 temperature=0.0,
-                max_tokens=1500
+                max_completion_tokens=1500
             )
             
             raw_assessment = response.choices[0].message.parsed

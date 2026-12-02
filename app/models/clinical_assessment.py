@@ -49,6 +49,10 @@ class ClinicalAssessment(BaseModel):
         ..., description="A list of specific, prioritized clinical actions recommended for this patient based on their assessment."
     )
 
+    recommended_medications: list[MedicationCommand] = Field(
+        default_factory=list, description="Medications to administer, using only exact names, routes and units from the approved formulary. Every entry is re-checked by the pharmacology guardrails before it reaches the provider."
+    )
+
     critical_warnings: list[str] = Field(
         default_factory=list, description="Any critical warnings or contraindications that the provider must be aware of when treating this patient (e.g., 'Do not administer Fentanyl due to suspected head injury', 'Avoid IV fluids in suspected CHF')."
     )
